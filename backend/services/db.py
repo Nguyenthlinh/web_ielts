@@ -8,15 +8,49 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from backend.config import DB_PATH
+from backend.config import DATABASE_URL, DB_PATH
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class _PostgresConnWrapper:
+    """Thin adapter so psycopg connections match the sqlite3 API used in this module."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = None) -> Any:
+        pg_sql = sql.replace("?", "%s")
+        if params is None:
+            return self._conn.execute(pg_sql)
+        return self._conn.execute(pg_sql, params)
+
+    def executescript(self, sql: str) -> None:
+        for stmt in sql.split(";"):
+            cleaned = stmt.strip()
+            if cleaned:
+                self._conn.execute(cleaned)
+
+
 @contextmanager
 def get_conn(db_path: Optional[Path] = None):
+    if db_path is None and DATABASE_URL:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        conn = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=15)
+        try:
+            yield _PostgresConnWrapper(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return
+
     path = Path(db_path or DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=15)
@@ -376,9 +410,9 @@ def list_tests(skill: Optional[str] = None, db_path: Optional[Path] = None) -> L
             d["criterion_scores"] = [
                 dict(c) for c in conn.execute("SELECT criterion_code, score, score_source, evidence_note FROM criterion_scores WHERE test_id=?", (d["id"],)).fetchall()
             ]
-            d["feedback_count"] = conn.execute("SELECT COUNT(*) FROM feedback_issues WHERE test_id=?", (d["id"],)).fetchone()[0]
-            d["incorrect_count"] = conn.execute("SELECT COUNT(*) FROM questions WHERE test_id=? AND is_correct=0", (d["id"],)).fetchone()[0]
-            d["flagged_count"] = conn.execute("SELECT COUNT(*) FROM questions WHERE test_id=? AND verification_status != 'verified'", (d["id"],)).fetchone()[0]
+            d["feedback_count"] = conn.execute("SELECT COUNT(*) AS cnt FROM feedback_issues WHERE test_id=?", (d["id"],)).fetchone()["cnt"]
+            d["incorrect_count"] = conn.execute("SELECT COUNT(*) AS cnt FROM questions WHERE test_id=? AND is_correct=0", (d["id"],)).fetchone()["cnt"]
+            d["flagged_count"] = conn.execute("SELECT COUNT(*) AS cnt FROM questions WHERE test_id=? AND verification_status != 'verified'", (d["id"],)).fetchone()["cnt"]
             results.append(d)
         return results
 
@@ -503,7 +537,7 @@ def import_backup(backup: Dict[str, Any], db_path: Optional[Path] = None) -> Dic
                 ]
                 if all(k in item for k in columns):
                     conn.execute(
-                        f"INSERT OR IGNORE INTO upload_audit_log ({','.join(columns)}) VALUES ({','.join(['?'] * len(columns))})",
+                        f"INSERT INTO upload_audit_log ({','.join(columns)}) VALUES ({','.join(['?'] * len(columns))}) ON CONFLICT (id) DO NOTHING",
                         tuple(item[k] for k in columns),
                     )
         # Analytics are derived, but preserving the exported snapshot makes a

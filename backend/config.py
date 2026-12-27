@@ -6,6 +6,7 @@ DATA_DIR = Path(os.getenv("DATA_DIR", str(ROOT_DIR / "data")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 DB_PATH = Path(os.getenv("DB_PATH", str(DATA_DIR / "ielts_progress.db")))
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "25"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
